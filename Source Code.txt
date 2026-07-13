@@ -1,0 +1,184 @@
+var kerala = ee.FeatureCollection("projects/project-1-497107/assets/Kerala_District_Boundary")
+
+var state = kerala.geometry();
+
+Map.centerObject(state, 7);
+Map.addLayer(
+kerala.style({
+  color:'black',
+  fillColor:'00000000',
+  width:1
+}),
+{},
+'Kerala Boundary'
+);
+
+var districtBoundary = ee.Image().byte().paint({
+  featureCollection: kerala,
+  color: 5,
+  width: 1
+});
+
+var dem = ee.Image("USGS/SRTMGL1_003")
+            .clip(state); 
+Map.addLayer(
+dem,
+{
+min:0,
+max:1200,
+palette:['blue','green','yellow','orange','brown']
+},
+'DEM'
+);
+
+var slope = ee.Terrain.slope(dem);
+Map.addLayer(slope, {min:0, max:40, palette:['green', 'yellow', 'red']},
+'Slope');
+
+
+var s2 = ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+.filterBounds(state)
+.filterDate('2025-01-01','2025-12-31')
+.filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE',10))
+.median()
+.clip(state);
+
+var ndvi = s2.normalizedDifference(['B8','B4']).rename('NDVI');
+
+var lulcScore = ndvi.expression(
+"(b('NDVI') > 0.6) ? 5" +
+": (b('NDVI') > 0.4) ? 4" +
+": (b('NDVI') > 0.2) ? 3" +
+": (b('NDVI') > 0.0) ? 2" +
+": 1"
+);
+
+
+Map.addLayer(
+lulcScore,
+{
+min:1,
+max:5,
+palette:['red','orange','yellow','lightgreen','green']
+},
+'LULC Score'
+);
+
+
+var slopeScore = slope.expression(
+"(b('slope') < 5) ? 5" +
+": (b('slope') < 10) ? 4" +
+": (b('slope') < 15) ? 3" +
+": (b('slope') < 25) ? 2" +
+": 1"
+);
+
+var flowAccum = ee.Image("WWF/HydroSHEDS/15ACC")
+                  .clip(state);
+Map.addLayer(
+flowAccum,
+{
+min:0,
+max:5000,
+palette:['white','cyan','blue','darkblue']
+},
+'Flow Accumulation'
+);
+
+
+var drainageScore = flowAccum.expression(
+"(b(0) > 5000) ? 1" +
+": (b(0) > 1000) ? 2" +
+": (b(0) > 500) ? 3" +
+": (b(0) > 100) ? 4" +
+": 5"
+);
+
+var groundwater =
+slopeScore.multiply(0.35)
+.add(lulcScore.multiply(0.35))
+.add(drainageScore.multiply(0.30));
+Map.addLayer(
+groundwater,
+{
+min:1,
+max:5,
+palette:[
+'#d73027',
+'#fc8d59',
+'#fee08b',
+'#91cf60',
+'#1a9850'
+]
+},
+'Groundwater Potential'
+);
+
+
+var gwClass = groundwater.expression(
+"(b(0) > 4.0) ? 4" +
+": (b(0) > 3.0) ? 3" +
+": (b(0) > 2.0) ? 2" +
+": 1"
+);
+Map.addLayer(
+gwClass,
+{
+min:1,
+max:4,
+palette:['red','orange','yellow','green']
+},
+'GW Zones'
+);
+Map.addLayer(
+districtBoundary,
+{palette:['white']},
+'District Boundaries'
+);
+
+var areaImage =
+ee.Image.pixelArea()
+.divide(1000000)
+.addBands(gwClass);
+
+var stats = areaImage.reduceRegion({
+reducer: ee.Reducer.sum().group({
+groupField: 1,
+groupName: 'Class'
+}),
+geometry: state,
+scale: 30,
+maxPixels: 1e13
+});
+print('Groundwater Area Statistics', stats);
+
+Map.addLayer(
+drainageScore,
+{
+min:1,
+max:5,
+palette:['red','orange','yellow','lightgreen','green']
+},
+'Drainage Density Score'
+);
+
+Map.addLayer(
+ndvi,
+{
+min:-1,
+max:1,
+palette:['brown','yellow','green']
+},
+'NDVI'
+);
+
+
+Export.image.toDrive({
+image: groundwater,
+description: 'Kerala_Groundwater',
+scale: 30,
+region: state,
+maxPixels: 1e13
+}); 
+
+
